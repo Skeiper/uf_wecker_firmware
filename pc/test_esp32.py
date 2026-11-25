@@ -291,6 +291,62 @@ def test_ohne_tonordner_kein_absturz():
         wecker_code.TOENE = alt
 
 
+# ---------------- LED-Matrix (Wolke) ----------------
+def test_matrix_bildschirme():
+    import matrix
+    wk, _, _, _ = neuer_wecker()
+    wk.bild = matrix
+    now, _ = lokal(6, 30)
+    for mode in ("clock", "alarm", "menu", "volume", "light", "tone", "wlan"):
+        wk.mode = mode
+        sp = wk.render(now, ("uf-Wecker", "12345678", "192.168.4.1"))
+        assert len(sp) >= 32 and all(0 <= c <= 255 for c in sp), mode
+    wk.mode = "clock"
+    uhr = wk.render(now)
+    assert len(uhr) == 32 and uhr[8:14] == matrix.ziffer("6") and uhr[31] & 128, "06:30 mit Alarm-Punkt"
+    assert wk.render(None)[1:7] == matrix.ziffer("-")
+    wk.mode, wk.edit = "time", {"h": 6, "m": 30, "f": 1}
+    assert wk.render(now)[20] & 128 and not wk.render(now)[5] & 128, "Minuten unterstrichen"
+    assert len(matrix.text("WLAN")) == 15 and matrix.text("Ä") == matrix.text("AE")
+    assert matrix.drehen(matrix.drehen(uhr)) == uhr and matrix.drehen([1] + [0] * 31)[31] == 128
+
+
+def test_matrix_treiber():
+    attrappen()                                       # digitalio-Attrappe
+    sys.modules.pop("code", None)                    # neue Attrappen -> code.py frisch laden
+    import matrix
+    class SPI:
+        def __init__(self): self.daten = []
+        def try_lock(self): return True
+        def configure(self, **k): pass
+        def unlock(self): pass
+        def write(self, d): self.daten.append(bytes(d))
+    spi = SPI()
+    m = matrix.Max7219(spi, "GPIO4")
+    spi.daten.clear()
+    m.zeigen([1] + [0] * 30 + [128])                  # oben links und unten rechts
+    assert spi.daten[0] == bytes([1, 0x80, 1, 0, 1, 0, 1, 0]), spi.daten[0]
+    assert spi.daten[7] == bytes([8, 0, 8, 0, 8, 0, 8, 0x01]), spi.daten[7]
+
+
+def test_code_durchlauf_wolke():
+    radio, SPI = attrappen()
+    sys.modules.pop("code", None)
+    os.environ["WECKER_VARIANTE"] = "wolke"
+    try:
+        import code as wecker_code
+        echt = time.monotonic
+        time.monotonic = lambda: echt() + 100000
+        try:
+            wecker_code.main(max_runden=8)
+        finally:
+            time.monotonic = echt
+    finally:
+        del os.environ["WECKER_VARIANTE"]
+        sys.modules.pop("code", None)
+    assert radio.connected and SPI.geschrieben > 0
+
+
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
     for n, f in tests:

@@ -1,5 +1,6 @@
-"""uf! - E-Ink-Wecker auf ESP32-S3-Zero mit CircuitPython (Box- und Wolken-Variante).
-Hardware: Waveshare 2,9" E-Paper V2 + Universal Driver HAT, MAX98357A, EN2424-Drehgeber, TTP223, NeoPixel.
+"""uf! - Wecker auf ESP32-S3-Zero mit CircuitPython (Box- und Wolken-Variante).
+Hardware: Box = Waveshare 2,9" E-Paper V2 + Universal Driver HAT, Wolke = LED-Matrix MAX7219 32 x 8;
+beide: MAX98357A, EN2424-Drehgeber, TTP223, NeoPixel.
 WLAN einrichten: Menue "WLAN" (Hotspot + Handy) oder am PC settings.toml auf dem Laufwerk CIRCUITPY bearbeiten."""
 import os
 import time
@@ -20,6 +21,7 @@ from adafruit_httpserver import Server, Response, GET, POST
 
 import bildschirm
 import logik
+import matrix
 import speicher
 import webseite
 import zeit
@@ -33,7 +35,7 @@ except ImportError:
 # ---------------- Pins (ESP32-S3-Zero, nur Stiftleisten-Pins; GPIO21 = Board-LED, GPIO43 = Boot-Ausgaben) ----
 P = microcontroller.pin
 PIN_EPD_BUSY, PIN_EPD_RST, PIN_EPD_DC = P.GPIO1, P.GPIO2, P.GPIO3
-PIN_EPD_CS, PIN_EPD_CLK, PIN_EPD_DIN = P.GPIO4, P.GPIO5, P.GPIO6
+PIN_EPD_CS, PIN_EPD_CLK, PIN_EPD_DIN = P.GPIO4, P.GPIO5, P.GPIO6     # Wolke: LED-Matrix CS, CLK, DIN
 PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DIN = P.GPIO7, P.GPIO8, P.GPIO9
 PIN_ENC_A, PIN_ENC_B, PIN_ENC_SW = P.GPIO10, P.GPIO11, P.GPIO12
 PIN_LED = P.GPIO13
@@ -168,6 +170,40 @@ class Anzeige:
         self.epd.sleep()                 # Panel nicht dauernd unter Spannung lassen
         self.last = buf
 
+    def tick(self, t, now, alarm):
+        pass
+
+
+class MatrixAnzeige:
+    """LED-Matrix der Wolke: zu breite Bilder laufen durch, nachts gedimmt."""
+    SCHRITT_S = 0.08
+    # shortcut: feste Nachtzeit 22-7 Uhr; wenn gewuenscht, ins Menue nehmen
+    NACHT, TAG, ALARM = 0, 6, 15                 # Helligkeitsstufen 0-15
+
+    def __init__(self):
+        self.m = matrix.Max7219(busio.SPI(PIN_EPD_CLK, MOSI=PIN_EPD_DIN), PIN_EPD_CS)
+        self.bild, self.pos, self.naechst, self.stufe = [0] * matrix.W, 0, 0, None
+
+    def show(self, bild, full=False):
+        self.bild = bild + [0] * 8 if len(bild) > matrix.W else (bild + [0] * matrix.W)[:matrix.W]   # Luecke im Lauftext
+        self.pos, self.naechst = 0, time.monotonic() + 1.0
+        self._zeigen()
+
+    def _zeigen(self):
+        n = len(self.bild)
+        sp = [self.bild[(self.pos + i) % n] for i in range(matrix.W)]
+        self.m.zeigen(matrix.drehen(sp) if DREHEN else sp)
+
+    def tick(self, t, now, alarm):
+        nacht = now is not None and (now.tm_hour >= 22 or now.tm_hour < 7)
+        stufe = self.ALARM if alarm else (self.NACHT if nacht else self.TAG)
+        if stufe != self.stufe:
+            self.m.hell(stufe)
+            self.stufe = stufe
+        if len(self.bild) > matrix.W and t >= self.naechst:
+            self.pos, self.naechst = (self.pos + 1) % len(self.bild), t + self.SCHRITT_S
+            self._zeigen()
+
 
 # ---------------- WLAN und Uhrzeit ----------------
 def zugaenge(daten):
@@ -268,14 +304,16 @@ def main(max_runden=None):
             daten["cfg"] = cfg
         speicher.schreiben(nvm, daten)
 
-    ton, anzeige = Ton(), Anzeige()
+    ton, anzeige = Ton(), (MatrixAnzeige() if VARIANTE == "wolke" else Anzeige())
     wk = logik.Wecker(daten.get("cfg", {}), ton, licht, speichern)
+    if VARIANTE == "wolke":
+        wk.bild = matrix
     enc = rotaryio.IncrementalEncoder(PIN_ENC_A, PIN_ENC_B)       # EN2424: 1 Schritt pro Rastung
     pos = enc.position
     knopf = keypad.Keys((PIN_ENC_SW,), value_when_pressed=False, pull=True)
     touch = keypad.Keys((PIN_TOUCH,), value_when_pressed=True, pull=False)
 
-    anzeige.show(bildschirm.screen_logo(), full=True)
+    anzeige.show(wk.bild.screen_logo(), full=True)
     licht(1.0); time.sleep(0.5); licht(0)                         # kurzer Lichttest beim Start
     if not zugaenge(daten):
         wk.mode, wk.last_input = "wlan", time.monotonic()         # erstes Einschalten: gleich einrichten
@@ -320,6 +358,7 @@ def main(max_runden=None):
         now, epoch = zeit.ortszeit() if zeit_ok else (None, 0)
         wk.tick(now, epoch, t)
         ton.update(t)
+        anzeige.tick(t, now, wk.mode == "alarm")
 
         if wk.dirty:
             wk.dirty = False

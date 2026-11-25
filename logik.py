@@ -24,6 +24,7 @@ class Wecker:
         self.cfg = dict(DEFAULTS)
         self.cfg.update(cfg)
         self.ton, self.licht, self.speichern = ton, licht, speichern
+        self.bild = b                 # Bildschirme: bildschirm (E-Paper) oder matrix (LED-Matrix der Wolke)
         self.mode = "clock"           # clock | menu | volume | tone | light | time | alarm | wlan
         self.sel = self.tone_sel = 0
         self.edit = {}
@@ -204,20 +205,20 @@ class Wecker:
     def render(self, now, wlan=None):
         """wlan = (netz, passwort, ip) fuer den Einrichtungs-Bildschirm."""
         if self.mode == "clock":
-            return b.screen_clock(now, self.cfg, self.state)
+            return self.bild.screen_clock(now, self.cfg, self.state)
         if self.mode == "alarm":
-            return b.screen_alarm(now)
+            return self.bild.screen_alarm(now)
         if self.mode == "menu":
             items = list(self.MENU)
             items[3] = "Alarm %s" % ("AN" if self.cfg["alarm_on"] else "AUS")
-            return b.screen_menu(items, self.sel)
+            return self.bild.screen_menu(items, self.sel)
         if self.mode == "volume":
-            return b.screen_value("LAUTSTÄRKE", self.cfg["volume"])
+            return self.bild.screen_value("LAUTSTÄRKE", self.cfg["volume"])
         if self.mode == "light":
-            return b.screen_value("LICHT", self.cfg["light"])
+            return self.bild.screen_value("LICHT", self.cfg["light"])
         if self.mode == "tone":
-            return b.screen_menu(self.tone_names(), self.tone_sel, title="WECKTON")
+            return self.bild.screen_menu(self.tone_names(), self.tone_sel, title="WECKTON")
         if self.mode == "time":
-            return b.screen_time(self.edit["h"], self.edit["m"], self.edit["f"])
+            return self.bild.screen_time(self.edit["h"], self.edit["m"], self.edit["f"])
         if self.mode == "wlan":
-            return b.screen_wlan(*(wlan or ("...", "...", "...")))
+            return self.bild.screen_wlan(*(wlan or ("...", "...", "...")))
