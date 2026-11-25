@@ -13,7 +13,7 @@ LIGHT_ON_S = 10
 MENU_TIMEOUT_S = 30
 WLAN_TIMEOUT_S = 600          # Einrichtungs-Hotspot schliesst nach 10 min von selbst
 DEFAULTS = {"alarm_h": 6, "alarm_m": 30, "alarm_on": True, "volume": 70, "tone": "Glocken",
-            "light": 40, "rotate_180": False}
+            "light": 40}
 
 
 class Wecker:

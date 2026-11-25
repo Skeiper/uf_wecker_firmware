@@ -74,8 +74,9 @@ class Ton:
 
     def _spielen(self, name):
         self._aus()
-        for pfad in (self._pfad(name), TOENE + "/Glocken.wav"):   # kaputte eigene Datei -> trotzdem wecken
+        for wahl in (name, "Glocken"):           # kaputte eigene Datei -> trotzdem wecken
             try:
+                pfad = self._pfad(wahl)              # im try: fehlender Ordner toene darf nicht abstuerzen
                 self.datei = open(pfad, "rb")
                 if pfad.lower().endswith(".mp3"):
                     s = audiomp3.MP3Decoder(self.datei)
@@ -87,7 +88,7 @@ class Ton:
                 self.mixer.voice[0].play(s, loop=True)
                 return
             except (OSError, ValueError, AttributeError) as e:
-                print("Ton", pfad, "geht nicht:", e)
+                print("Ton", wahl, "geht nicht:", e)
                 self._aus()
 
     def _pegel(self, prozent):
@@ -188,13 +189,12 @@ def verbinden(daten):
         sichtbar = {n.ssid for n in wifi.radio.start_scanning_networks()}
     finally:
         wifi.radio.stop_scanning_networks()
-    for ssid, pw in bekannt.items():
-        if ssid in sichtbar:
-            try:
-                wifi.radio.connect(ssid, pw, timeout=10)
-                return True
-            except (ConnectionError, OSError) as e:
-                print("WLAN", ssid, "geht nicht:", e)
+    for ssid in sorted(bekannt, key=lambda s: s not in sichtbar):   # sichtbare zuerst, versteckte danach
+        try:
+            wifi.radio.connect(ssid, bekannt[ssid], timeout=10)
+            return True
+        except (ConnectionError, OSError) as e:
+            print("WLAN", ssid, "geht nicht:", e)
     return False
 
 
@@ -278,7 +278,7 @@ def main(max_runden=None):
     anzeige.show(bildschirm.screen_logo(), full=True)
     licht(1.0); time.sleep(0.5); licht(0)                         # kurzer Lichttest beim Start
     if not zugaenge(daten):
-        wk.mode = "wlan"                                          # erstes Einschalten: gleich einrichten
+        wk.mode, wk.last_input = "wlan", time.monotonic()         # erstes Einschalten: gleich einrichten
 
     zeit_ok, naechster_versuch = False, 0
     einrichtung, last_hour, prev_mode = None, None, None
@@ -335,4 +335,9 @@ def main(max_runden=None):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:                   # sonst bleibt der Wecker bis zum Ausstecken stehen
+        print("Absturz, Neustart in 5 s:", repr(e))
+        time.sleep(5)
+        microcontroller.reset()

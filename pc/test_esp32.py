@@ -200,14 +200,17 @@ def attrappen():
     class Radio:
         connected = False
         ipv4_address_ap = "192.168.4.1"
-        def start_scanning_networks(self): return [ns(ssid="Heim"), ns(ssid="Nachbar")]
+        def start_scanning_networks(self): return [ns(ssid=s) for s in self.sichtbar]
         def stop_scanning_networks(self): pass
+        richtig = ("Heim", "richtig&pw!")
+        sichtbar = ("Heim", "Nachbar")
         def connect(self, ssid, pw, timeout=None):
-            if (ssid, pw) != ("Heim", "richtig&pw!"):
+            if (ssid, pw) != self.richtig:
                 raise ConnectionError("falsches Passwort")
             self.connected = True
-        def start_ap(self, ssid, pw): assert len(pw) == 8
-        def stop_ap(self): pass
+        ap_aktiv = False
+        def start_ap(self, ssid, pw): assert len(pw) == 8; self.ap_aktiv = True
+        def stop_ap(self): self.ap_aktiv = False
     radio = Radio()
     mod("wifi", radio=radio)
     mod("socketpool", SocketPool=lambda r: object())
@@ -220,6 +223,7 @@ def attrappen():
             return webseite.esc(v) if (safe and v) else v
 
     class Server:
+        POST_BEI = 2                                 # bei welcher Abfrage das Handy das Formular abschickt
         def __init__(self, pool, debug=False): self.polls = 0
         def route(self, path, methods):
             def dek(f): self.handler = f; return f
@@ -230,7 +234,7 @@ def attrappen():
             self.polls += 1
             if self.polls == 1:
                 self.antwort = self.handler(ns(method="GET"))
-            elif self.polls == 2:
+            elif self.polls == self.POST_BEI:
                 self.antwort = self.handler(ns(method="POST", form_data=Form({"ssid": "Heim", "ssid_frei": "", "pw": "richtig&pw!"})))
     mod("adafruit_httpserver", Server=Server, Response=lambda req, body, content_type=None: body, GET="GET", POST="POST")
     return radio, SPI
@@ -241,12 +245,50 @@ def test_code_durchlauf_mit_einrichtung():
     for name in ("code",):
         sys.modules.pop(name, None)
     import code as wecker_code
-    wecker_code.main(max_runden=8)
+    echt = time.monotonic
+    time.monotonic = lambda: echt() + 100000        # Wecker laeuft schon lange (z.B. nach Neuladen per USB)
+    try:
+        wecker_code.main(max_runden=8)
+    finally:
+        time.monotonic = echt
     import microcontroller
     daten = speicher.lesen(microcontroller.nvm)
     assert daten["wifi"] == {"Heim": "richtig&pw!"}, daten      # Passwort roh gespeichert, nicht HTML-maskiert
     assert radio.connected, "nach der Einrichtung mit dem neuen WLAN verbunden"
     assert SPI.geschrieben > 4736 * 3, "Display wurde mehrfach beschrieben"
+
+
+def test_hotspot_bleibt_offen_nach_langer_laufzeit():
+    radio, _ = attrappen()                            # frisch: keine WLAN-Daten -> Einrichtung beim Start
+    sys.modules.pop("code", None)
+    import code as wecker_code, adafruit_httpserver
+    adafruit_httpserver.Server.POST_BEI = 99         # niemand schickt das Formular ab
+    echt = time.monotonic
+    time.monotonic = lambda: echt() + 100000        # z.B. nach Neuladen per USB: monotonic zaehlt seit Einschalten
+    try:
+        wecker_code.main(max_runden=3)
+    finally:
+        time.monotonic = echt
+    assert radio.ap_aktiv, "Hotspot darf beim ersten Start nicht sofort ablaufen"
+
+
+def test_verstecktes_wlan_wird_versucht():
+    import code as wecker_code, wifi
+    wifi.radio.connected = False
+    wifi.radio.sichtbar = ("Nachbar",)                # verstecktes Netz taucht in der Suche nicht auf
+    wifi.radio.richtig = ("Versteckt", "geheimpw1")
+    assert wecker_code.verbinden({"wifi": {"Versteckt": "geheimpw1"}})
+
+
+def test_ohne_tonordner_kein_absturz():
+    import code as wecker_code
+    alt, wecker_code.TOENE = wecker_code.TOENE, "gibt_es_nicht"
+    try:
+        ton = wecker_code.Ton()
+        ton.start("Glocken", 50)                      # darf nicht abstuerzen, bleibt still
+        assert ton.mixer is None and ton.namen() == []
+    finally:
+        wecker_code.TOENE = alt
 
 
 if __name__ == "__main__":
