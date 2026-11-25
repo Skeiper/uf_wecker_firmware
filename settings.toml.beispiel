@@ -1,0 +1,10 @@
+# Vorlage: auf das Laufwerk CIRCUITPY kopieren und in "settings.toml" umbenennen.
+# Weg 2 fuer WLAN-Wechsel: Wecker per USB an den PC, diese Datei aendern, speichern, ausstecken.
+WIFI_SSID = "MeinWLAN"
+WIFI_PASSWORD = "MeinPasswort"
+
+# "box" = 1 NeoPixel Stick RGBW ueber dem Display, "wolke" = 3 NeoPixel Sticks RGB im Lichtmast
+WECKER_VARIANTE = "box"
+
+# 1 = Display steht auf dem Kopf
+WECKER_DREHEN = 0

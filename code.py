@@ -1,0 +1,338 @@
+"""uf! - E-Ink-Wecker auf ESP32-S3-Zero mit CircuitPython (Box- und Wolken-Variante).
+Hardware: Waveshare 2,9" E-Paper V2 + Universal Driver HAT, MAX98357A, EN2424-Drehgeber, TTP223, NeoPixel.
+WLAN einrichten: Menue "WLAN" (Hotspot + Handy) oder am PC settings.toml auf dem Laufwerk CIRCUITPY bearbeiten."""
+import os
+import time
+import gc
+import microcontroller
+import busio
+import rotaryio
+import keypad
+import neopixel
+import rtc
+import audiobusio
+import audiocore
+import audiomixer
+import wifi
+import socketpool
+import adafruit_ntp
+from adafruit_httpserver import Server, Response, GET, POST
+
+import bildschirm
+import logik
+import speicher
+import webseite
+import zeit
+from epd2in9_v2 import EPD
+
+try:
+    import audiomp3                      # eigene MP3-Toene, falls die Firmware es kann
+except ImportError:
+    audiomp3 = None
+
+# ---------------- Pins (ESP32-S3-Zero, nur Stiftleisten-Pins; GPIO21 = Board-LED, GPIO43 = Boot-Ausgaben) ----
+P = microcontroller.pin
+PIN_EPD_BUSY, PIN_EPD_RST, PIN_EPD_DC = P.GPIO1, P.GPIO2, P.GPIO3
+PIN_EPD_CS, PIN_EPD_CLK, PIN_EPD_DIN = P.GPIO4, P.GPIO5, P.GPIO6
+PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DIN = P.GPIO7, P.GPIO8, P.GPIO9
+PIN_ENC_A, PIN_ENC_B, PIN_ENC_SW = P.GPIO10, P.GPIO11, P.GPIO12
+PIN_LED = P.GPIO13
+PIN_TOUCH = P.GPIO44                     # Pin "RX"
+
+VARIANTE = os.getenv("WECKER_VARIANTE", "box")
+DREHEN = os.getenv("WECKER_DREHEN", 0) in (1, "1", True)
+TOENE = "toene"
+FULL_REFRESH_EVERY = 60                  # nach so vielen Teil-Aktualisierungen eine volle (gegen Geisterbilder)
+WLAN_RETRY_S = 600
+NTP_EVERY_S = 6 * 3600
+
+
+# ---------------- Ton ----------------
+class Ton:
+    # shortcut: Pegel-Obergrenze schuetzt die 1-W-Lautsprecher am 3-W-Verstaerker; mit staerkeren Lautsprechern erhoehen
+    MAX_PEGEL = 0.6
+    RAMPE_S = 60                         # so lange wird der Weckton lauter
+
+    def __init__(self):
+        self.i2s = audiobusio.I2SOut(PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DIN)
+        self.mixer = self.datei = self.ende = self.rampe = None
+        self.ziel = 70
+
+    def namen(self):
+        try:
+            dateien = sorted(os.listdir(TOENE))
+        except OSError:
+            return []
+        return [f.rsplit(".", 1)[0] for f in dateien
+                if not f.startswith(".") and (f.lower().endswith(".wav") or (audiomp3 and f.lower().endswith(".mp3")))]
+
+    def _pfad(self, name):
+        for f in os.listdir(TOENE):
+            if f.rsplit(".", 1)[0] == name:
+                return TOENE + "/" + f
+        return TOENE + "/Glocken.wav"
+
+    def _spielen(self, name):
+        self._aus()
+        for pfad in (self._pfad(name), TOENE + "/Glocken.wav"):   # kaputte eigene Datei -> trotzdem wecken
+            try:
+                self.datei = open(pfad, "rb")
+                if pfad.lower().endswith(".mp3"):
+                    s = audiomp3.MP3Decoder(self.datei)
+                else:
+                    s = audiocore.WaveFile(self.datei)
+                self.mixer = audiomixer.Mixer(voice_count=1, sample_rate=s.sample_rate, channel_count=s.channel_count,
+                                              bits_per_sample=s.bits_per_sample, samples_signed=True, buffer_size=4096)
+                self.i2s.play(self.mixer)
+                self.mixer.voice[0].play(s, loop=True)
+                return
+            except (OSError, ValueError, AttributeError) as e:
+                print("Ton", pfad, "geht nicht:", e)
+                self._aus()
+
+    def _pegel(self, prozent):
+        if self.mixer:
+            self.mixer.voice[0].level = max(0, min(100, prozent)) / 100 * self.MAX_PEGEL
+
+    def start(self, name, volume):
+        self._spielen(name)
+        self.ziel, self.rampe = volume, time.monotonic()
+        self._pegel(max(20, volume - 45))
+
+    def preview(self, name, volume, seconds=4):
+        self._spielen(name)
+        self._pegel(volume)
+        self.ende = time.monotonic() + seconds
+
+    def set_volume(self, v):
+        if self.rampe is None:
+            self._pegel(v)
+
+    def stop(self):
+        self._aus()
+
+    def stop_preview(self):
+        if self.ende is not None:
+            self._aus()
+
+    def _aus(self):
+        if self.i2s.playing:
+            self.i2s.stop()
+        if self.datei:
+            self.datei.close()
+        self.mixer = self.datei = self.ende = self.rampe = None
+
+    def update(self, t):
+        if self.ende is not None and t > self.ende:
+            self._aus()
+        if self.rampe is not None:
+            start = max(20, self.ziel - 45)
+            self._pegel(start + (self.ziel - start) * min(1.0, (t - self.rampe) / self.RAMPE_S))
+
+
+# ---------------- Licht ----------------
+if VARIANTE == "wolke":                  # 3 Sticks RGB in Kette, Wolke gluehen lassen
+    pixels = neopixel.NeoPixel(PIN_LED, 24, pixel_order=neopixel.GRB, auto_write=False)
+    FARBE, MAX_HELL = (255, 120, 40), 0.7
+else:                                    # 1 Stick RGBW kaltweiss ueber dem Display, mit Rot/Gruen waermer gemischt
+    pixels = neopixel.NeoPixel(PIN_LED, 8, pixel_order=neopixel.GRBW, auto_write=False)
+    FARBE, MAX_HELL = (90, 30, 0, 255), 0.6
+# MAX_HELL begrenzt den Strom, damit ein 2-A-Netzteil auch beim Wecken mit vollem Ton reicht
+
+
+def licht(stufe):
+    pixels.brightness = stufe * MAX_HELL
+    pixels.fill(FARBE)
+    pixels.show()
+
+
+# ---------------- Display ----------------
+class Anzeige:
+    def __init__(self):
+        spi = busio.SPI(PIN_EPD_CLK, MOSI=PIN_EPD_DIN)
+        self.epd = EPD(spi, PIN_EPD_CS, PIN_EPD_DC, PIN_EPD_RST, PIN_EPD_BUSY)
+        self.last = None
+        self.partials = 0
+
+    def show(self, canvas, full=False):
+        buf = bildschirm.drehen(canvas.buf) if DREHEN else bytes(canvas.buf)
+        if not full and buf == self.last:
+            return
+        if full or self.last is None or self.partials >= FULL_REFRESH_EVERY:
+            self.epd.display_base(buf)
+            self.partials = 0
+        else:
+            self.epd.display_partial(buf)
+            self.partials += 1
+        self.epd.sleep()                 # Panel nicht dauernd unter Spannung lassen
+        self.last = buf
+
+
+# ---------------- WLAN und Uhrzeit ----------------
+def zugaenge(daten):
+    """Bekannte WLANs: vom Handy eingerichtet (NVM), settings.toml vom PC gewinnt bei gleichem Namen."""
+    z = dict(daten.get("wifi", {}))
+    ssid = os.getenv("WIFI_SSID")
+    if ssid:
+        z[ssid] = os.getenv("WIFI_PASSWORD", "")
+    return z
+
+
+def verbinden(daten):
+    if wifi.radio.connected:
+        return True
+    bekannt = zugaenge(daten)
+    if not bekannt:
+        return False
+    try:
+        sichtbar = {n.ssid for n in wifi.radio.start_scanning_networks()}
+    finally:
+        wifi.radio.stop_scanning_networks()
+    for ssid, pw in bekannt.items():
+        if ssid in sichtbar:
+            try:
+                wifi.radio.connect(ssid, pw, timeout=10)
+                return True
+            except (ConnectionError, OSError) as e:
+                print("WLAN", ssid, "geht nicht:", e)
+    return False
+
+
+def zeit_holen():
+    try:
+        ntp = adafruit_ntp.NTP(socketpool.SocketPool(wifi.radio), tz_offset=0)
+        rtc.RTC().datetime = ntp.datetime          # interne Uhr laeuft in UTC, zeit.py rechnet Ortszeit
+        return True
+    except (OSError, RuntimeError, ValueError) as e:
+        print("Zeit holen geht nicht:", e)
+        return False
+
+
+def _feld(form, name):
+    """Formularfeld roh lesen: neuere adafruit_httpserver maskieren sonst HTML (aus & im Passwort wird &amp;)."""
+    try:
+        return form.get(name, safe=False)
+    except TypeError:                    # aeltere Version kennt 'safe' nicht und maskiert auch nicht
+        return form.get(name)
+
+
+class Einrichtung:
+    """Hotspot 'uf-Wecker' mit Zufallspasswort (steht auf dem Display) und Einrichtungsseite."""
+    NETZ = "uf-Wecker"
+
+    def __init__(self, daten, speichern):
+        self.daten, self.speichern, self.fertig = daten, speichern, False
+        try:
+            self.netze = sorted({n.ssid for n in wifi.radio.start_scanning_networks() if n.ssid})
+        finally:
+            wifi.radio.stop_scanning_networks()
+        self.passwort = "%08d" % (int.from_bytes(os.urandom(4), "little") % 100_000_000)
+        wifi.radio.start_ap(self.NETZ, self.passwort)
+        self.ip = str(wifi.radio.ipv4_address_ap)
+        self.server = Server(socketpool.SocketPool(wifi.radio), debug=False)
+        self.server.route("/", [GET, POST])(self.seite)
+        self.server.start(self.ip, 80)
+        # shortcut: kein DNS-Umleiten, Handy oeffnet die Seite nicht von selbst; Adresse steht auf dem Display
+
+    def seite(self, request):
+        if request.method == POST:
+            f = request.form_data
+            ergebnis = webseite.pruefen(_feld(f, "ssid"), _feld(f, "ssid_frei"), _feld(f, "pw"))
+            if isinstance(ergebnis, str):
+                return Response(request, webseite.formular(self.netze, ergebnis), content_type="text/html")
+            ssid, pw = ergebnis
+            self.daten.setdefault("wifi", {})[ssid] = pw
+            self.speichern()
+            self.fertig = True
+            return Response(request, webseite.antwort(ssid), content_type="text/html")
+        return Response(request, webseite.formular(self.netze), content_type="text/html")
+
+    def poll(self):
+        try:
+            self.server.poll()
+        except OSError as e:
+            print("Webseite:", e)
+
+    def stop(self):
+        self.server.stop()
+        wifi.radio.stop_ap()
+
+
+# ---------------- Hauptprogramm ----------------
+def main(max_runden=None):
+    nvm = microcontroller.nvm
+    daten = speicher.lesen(nvm)
+
+    def speichern(cfg=None):
+        if cfg is not None:
+            daten["cfg"] = cfg
+        speicher.schreiben(nvm, daten)
+
+    ton, anzeige = Ton(), Anzeige()
+    wk = logik.Wecker(daten.get("cfg", {}), ton, licht, speichern)
+    enc = rotaryio.IncrementalEncoder(PIN_ENC_A, PIN_ENC_B)       # EN2424: 1 Schritt pro Rastung
+    pos = enc.position
+    knopf = keypad.Keys((PIN_ENC_SW,), value_when_pressed=False, pull=True)
+    touch = keypad.Keys((PIN_TOUCH,), value_when_pressed=True, pull=False)
+
+    anzeige.show(bildschirm.screen_logo(), full=True)
+    licht(1.0); time.sleep(0.5); licht(0)                         # kurzer Lichttest beim Start
+    if not zugaenge(daten):
+        wk.mode = "wlan"                                          # erstes Einschalten: gleich einrichten
+
+    zeit_ok, naechster_versuch = False, 0
+    einrichtung, last_hour, prev_mode = None, None, None
+    runde = 0
+    while max_runden is None or runde < max_runden:
+        runde += 1
+        t = time.monotonic()
+        p = enc.position
+        while p != pos:
+            schritt = 1 if p > pos else -1
+            pos += schritt
+            wk.handle("rot", schritt, t)
+        for keys, name in ((knopf, "press"), (touch, "touch")):
+            ev = keys.events.get()
+            while ev:
+                if ev.pressed:
+                    wk.handle(name, None, t)
+                ev = keys.events.get()
+
+        # WLAN + Uhrzeit nur in der Uhr-Anzeige (Verbinden blockiert bis ~10 s)
+        if wk.mode == "clock" and t >= naechster_versuch:
+            if verbinden(daten) and zeit_holen():
+                zeit_ok, naechster_versuch = True, t + NTP_EVERY_S
+            else:
+                naechster_versuch = t + WLAN_RETRY_S
+                wk.dirty = True
+
+        if wk.mode == "wlan" and einrichtung is None:
+            einrichtung = Einrichtung(daten, speichern)
+            wk.dirty = True
+        if einrichtung:
+            einrichtung.poll()
+            if einrichtung.fertig:
+                wk.mode, wk.dirty, naechster_versuch = "clock", True, 0
+            if wk.mode != "wlan":
+                einrichtung.stop()
+                einrichtung = None
+
+        now, epoch = zeit.ortszeit() if zeit_ok else (None, 0)
+        wk.tick(now, epoch, t)
+        ton.update(t)
+
+        if wk.dirty:
+            wk.dirty = False
+            hour = now.tm_hour if now else None
+            full = wk.mode == "clock" and (hour != last_hour or prev_mode != "clock")
+            wlan = (Einrichtung.NETZ, einrichtung.passwort, einrichtung.ip) if einrichtung else None
+            anzeige.show(wk.render(now, wlan), full=full)
+            if wk.mode == "clock":
+                last_hour = hour
+            prev_mode = wk.mode
+            gc.collect()
+        time.sleep(0.02)
+
+
+if __name__ == "__main__":
+    main()

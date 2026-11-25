@@ -1,0 +1,257 @@
+"""Tests am PC fuer die ESP32-Software (ohne Hardware). Ausfuehren: python3 pc/test_esp32.py (im Ordner esp32).
+Prueft Zeitzone, Wecklogik, NVM-Speicher, Einrichtungsseite und einen Durchlauf von code.py mit Attrappen."""
+import os, sys, time, types
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+os.chdir(os.path.join(HIER, ".."))
+sys.path.insert(0, os.getcwd())
+import zeit, logik, speicher, webseite  # noqa: E402
+
+
+# ---------------- Zeitzone ----------------
+def test_sommerzeit_wie_zoneinfo():
+    zh = ZoneInfo("Europe/Zurich")
+    t = int(datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp())
+    ende = int(datetime(2033, 1, 1, tzinfo=timezone.utc).timestamp())
+    while t < ende:
+        soll = int(datetime.fromtimestamp(t, zh).utcoffset().total_seconds())
+        assert zeit.offset(zeit.struct(t)) == soll, datetime.fromtimestamp(t, timezone.utc)
+        t += 1800
+
+
+# ---------------- Wecklogik ----------------
+class FakeTon:
+    def __init__(self): self.laeuft = None; self.log = []
+    def namen(self): return ["Glocken", "Melodie", "Piepser"]
+    def start(self, name, vol): self.laeuft = name; self.log.append(("start", name, vol))
+    def stop(self): self.laeuft = None
+    def preview(self, name, vol, seconds=4): self.log.append(("preview", name))
+    def stop_preview(self): pass
+    def set_volume(self, v): pass
+
+
+def neuer_wecker(**cfg):
+    ton, gespeichert, licht = FakeTon(), [], []
+    wk = logik.Wecker(cfg, ton, licht.append, lambda c: gespeichert.append(dict(c)))
+    return wk, ton, gespeichert, licht
+
+
+def lokal(h, m, s=0, tag=25):
+    epoch = int(datetime(2026, 11, tag, h, m, s, tzinfo=timezone.utc).timestamp())   # "Ortszeit"-Sekunden
+    return zeit.struct(epoch), epoch
+
+
+def test_alarm_snooze_und_aus():
+    wk, ton, _, licht = neuer_wecker(alarm_h=6, alarm_m=30)
+    wk.tick(*lokal(6, 29, 50), t=100)
+    assert wk.mode == "clock"
+    wk.tick(*lokal(6, 30, 5), t=115)
+    assert wk.mode == "alarm" and ton.laeuft == "Glocken" and licht[-1] > 0
+    wk.handle("touch", None, 120)                                  # Snooze
+    assert wk.mode == "clock" and ton.laeuft is None
+    assert zeit.struct(wk.state["snooze_until"])[3:5] == (6, 39)
+    wk.tick(*lokal(6, 30, 40), t=150)
+    assert wk.mode == "clock", "gleiche Minute darf nicht erneut wecken"
+    wk.tick(*lokal(6, 39, 0), t=660)
+    assert wk.mode == "alarm"
+    wk.handle("press", None, 670)                                  # Alarm aus
+    assert wk.mode == "clock" and wk.state["snooze_until"] is None and licht[-1] == 0
+    wk.tick(*lokal(6, 39, 30), t=700)
+    assert wk.mode == "clock"
+
+
+def test_ohne_uhrzeit_kein_alarm():
+    wk, ton, _, _ = neuer_wecker(alarm_h=0, alarm_m=0)
+    wk.tick(None, 0, t=10)
+    assert wk.mode == "clock" and ton.laeuft is None
+
+
+def test_alarm_stoppt_nach_15_min():
+    wk, ton, _, _ = neuer_wecker(alarm_h=7, alarm_m=0)
+    wk.tick(*lokal(7, 0), t=0)
+    assert wk.mode == "alarm"
+    wk.tick(*lokal(7, 15, 30), t=15 * 60 + 30)
+    assert wk.mode == "clock" and ton.laeuft is None
+
+
+def test_menue_zeitablauf_speichert_lautstaerke():
+    wk, _, gespeichert, _ = neuer_wecker(volume=70)
+    wk.handle("press", None, 0)                                    # Menue
+    wk.handle("press", None, 1)                                    # Lautstaerke
+    wk.handle("rot", -1, 2); wk.handle("rot", -1, 3)
+    wk.tick(*lokal(12, 0), t=40)                                   # 30 s ohne Eingabe
+    assert wk.mode == "clock" and gespeichert[-1]["volume"] == 60
+
+
+def test_weckzeit_einstellen():
+    wk, _, gespeichert, _ = neuer_wecker(alarm_h=6, alarm_m=30, alarm_on=False)
+    wk.handle("press", None, 0)
+    wk.handle("rot", 2, 1); wk.handle("press", None, 2)            # Weckzeit
+    wk.handle("rot", 1, 3); wk.handle("press", None, 4)            # Stunde 7
+    wk.handle("rot", -5, 5); wk.handle("press", None, 6)           # Minute 25
+    assert gespeichert[-1]["alarm_h"] == 7 and gespeichert[-1]["alarm_m"] == 25 and gespeichert[-1]["alarm_on"]
+
+
+def test_menue_wlan_und_abbrechen():
+    wk, _, _, _ = neuer_wecker()
+    wk.handle("press", None, 0)
+    wk.handle("rot", logik.Wecker.MENU.index("WLAN"), 1)
+    wk.handle("press", None, 2)
+    assert wk.mode == "wlan"
+    wk.tick(*lokal(12, 0), t=100)
+    assert wk.mode == "wlan", "Einrichtung laeuft nicht nach 30 s ab"
+    wk.handle("press", None, 101)
+    assert wk.mode == "clock"
+
+
+def test_alle_bildschirme_zeichnen():
+    wk, _, _, _ = neuer_wecker()
+    now, _ = lokal(6, 30)
+    for mode in ("clock", "alarm", "menu", "volume", "light", "tone", "wlan"):
+        wk.mode = mode
+        assert len(wk.render(now, ("uf-Wecker", "12345678", "192.168.4.1")).buf) == 4736
+    wk.mode = "time"; wk.edit = {"h": 6, "m": 30, "f": 1}
+    wk.render(now)
+    wk.mode = "clock"
+    wk.render(None)
+
+
+# ---------------- Speicher ----------------
+class ZaehlNVM(bytearray):
+    schreibvorgaenge = 0
+    def __setitem__(self, k, v):
+        ZaehlNVM.schreibvorgaenge += 1
+        super().__setitem__(k, v)
+
+
+def test_speicher():
+    nvm = ZaehlNVM(8192)
+    assert speicher.lesen(nvm) == {}
+    daten = {"cfg": {"volume": 55}, "wifi": {"Heim": "pa&ss\"wort"}}
+    speicher.schreiben(nvm, daten)
+    assert speicher.lesen(nvm) == daten
+    vorher = ZaehlNVM.schreibvorgaenge
+    speicher.schreiben(nvm, daten)
+    assert ZaehlNVM.schreibvorgaenge == vorher, "unveraendert -> kein Schreiben"
+    nvm[5] = ord("{"); nvm[6] = ord("x")                            # kaputt
+    assert speicher.lesen(nvm) == {}
+    try:
+        speicher.schreiben(bytearray(20), daten)
+        raise AssertionError("zu gross muss Fehler geben")
+    except ValueError:
+        pass
+
+
+# ---------------- Einrichtungsseite ----------------
+def test_webseite():
+    seite = webseite.formular(['<script>alert(1)</script>', 'Heim "5G"'])
+    assert "<script>" not in seite and "&lt;script&gt;" in seite and "&quot;5G&quot;" in seite
+    assert webseite.pruefen("Heim", "", "geheim123") == ("Heim", "geheim123")
+    assert webseite.pruefen("Heim", "  Versteckt ", "") == ("Versteckt", "")
+    assert isinstance(webseite.pruefen("", "", "x"), str)
+    assert isinstance(webseite.pruefen("Heim", "", "kurz"), str)
+    assert isinstance(webseite.pruefen("x" * 33, "", ""), str)
+
+
+# ---------------- code.py mit Attrappen ----------------
+def attrappen():
+    def mod(name, **kw):
+        m = types.ModuleType(name); m.__dict__.update(kw); sys.modules[name] = m
+        return m
+    ns = types.SimpleNamespace
+    mod("microcontroller", pin=ns(**{"GPIO%d" % i: "GPIO%d" % i for i in range(49)}), nvm=bytearray(8192))
+
+    class SPI:
+        geschrieben = 0
+        def __init__(self, *a, **k): pass
+        def try_lock(self): return True
+        def configure(self, **k): pass
+        def unlock(self): pass
+        def write(self, d): SPI.geschrieben += len(d)
+    mod("busio", SPI=SPI)
+
+    class DIO:
+        def __init__(self, p): self.value = False; self.direction = None
+        def switch_to_output(self, value=False): self.value = value
+    mod("digitalio", DigitalInOut=DIO, Direction=ns(INPUT=0, OUTPUT=1))
+    mod("rotaryio", IncrementalEncoder=lambda a, b: ns(position=0))
+    mod("keypad", Keys=lambda *a, **k: ns(events=ns(get=lambda: None)))
+
+    class NP:
+        def __init__(self, pin, n, pixel_order=None, auto_write=True): self.n = n; self.brightness = 1
+        def fill(self, c): assert len(c) == (4 if self.n == 8 else 3)
+        def show(self): pass
+    mod("neopixel", NeoPixel=NP, GRB="GRB", GRBW="GRBW")
+    mod("rtc", RTC=lambda: ns())
+
+    class I2S:
+        playing = False
+        def play(self, m): self.playing = True
+        def stop(self): self.playing = False
+    mod("audiobusio", I2SOut=lambda *a: I2S())
+    mod("audiocore", WaveFile=lambda f: ns(sample_rate=16000, channel_count=1, bits_per_sample=16))
+
+    class Mixer:
+        def __init__(self, **k): self.voice = [ns(level=0, play=lambda s, loop=False: None)]
+    mod("audiomixer", Mixer=Mixer)
+
+    class Radio:
+        connected = False
+        ipv4_address_ap = "192.168.4.1"
+        def start_scanning_networks(self): return [ns(ssid="Heim"), ns(ssid="Nachbar")]
+        def stop_scanning_networks(self): pass
+        def connect(self, ssid, pw, timeout=None):
+            if (ssid, pw) != ("Heim", "richtig&pw!"):
+                raise ConnectionError("falsches Passwort")
+            self.connected = True
+        def start_ap(self, ssid, pw): assert len(pw) == 8
+        def stop_ap(self): pass
+    radio = Radio()
+    mod("wifi", radio=radio)
+    mod("socketpool", SocketPool=lambda r: object())
+    mod("adafruit_ntp", NTP=lambda pool, tz_offset=0: ns(datetime=time.gmtime()))
+
+    class Form:                                      # verhaelt sich wie neuere adafruit_httpserver (safe=True maskiert)
+        def __init__(self, d): self.d = d
+        def get(self, name, default=None, safe=True):
+            v = self.d.get(name, default)
+            return webseite.esc(v) if (safe and v) else v
+
+    class Server:
+        def __init__(self, pool, debug=False): self.polls = 0
+        def route(self, path, methods):
+            def dek(f): self.handler = f; return f
+            return dek
+        def start(self, host, port): pass
+        def stop(self): pass
+        def poll(self):
+            self.polls += 1
+            if self.polls == 1:
+                self.antwort = self.handler(ns(method="GET"))
+            elif self.polls == 2:
+                self.antwort = self.handler(ns(method="POST", form_data=Form({"ssid": "Heim", "ssid_frei": "", "pw": "richtig&pw!"})))
+    mod("adafruit_httpserver", Server=Server, Response=lambda req, body, content_type=None: body, GET="GET", POST="POST")
+    return radio, SPI
+
+
+def test_code_durchlauf_mit_einrichtung():
+    radio, SPI = attrappen()
+    for name in ("code",):
+        sys.modules.pop(name, None)
+    import code as wecker_code
+    wecker_code.main(max_runden=8)
+    import microcontroller
+    daten = speicher.lesen(microcontroller.nvm)
+    assert daten["wifi"] == {"Heim": "richtig&pw!"}, daten      # Passwort roh gespeichert, nicht HTML-maskiert
+    assert radio.connected, "nach der Einrichtung mit dem neuen WLAN verbunden"
+    assert SPI.geschrieben > 4736 * 3, "Display wurde mehrfach beschrieben"
+
+
+if __name__ == "__main__":
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_")]
+    for n, f in tests:
+        f()
+        print("ok ", n)
+    print(len(tests), "Tests bestanden")
