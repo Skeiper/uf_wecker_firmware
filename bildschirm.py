@@ -162,7 +162,7 @@ def screen_clock(now, cfg, state):
 
 def screen_alarm(now):
     c = Canvas()
-    center(c, 6, "uf!", "big")
+    center(c, 6, "Stahn uf!", "big")
     center(c, 46, "%02d:%02d" % (now.tm_hour, now.tm_min), "big")
     center(c, 88, "Touch = Snooze 9 min", "txt")
     center(c, 106, "Knopf = Alarm aus", "txt")
