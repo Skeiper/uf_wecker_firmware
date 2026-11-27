@@ -68,7 +68,7 @@ def screen_clock(now, cfg, state):
 
 
 def screen_alarm(now):
-    return [~c & 0xFF for c in uhr("%02d:%02d" % (now.tm_hour, now.tm_min))]   # hell mit dunklen Ziffern
+    return text("STAHN UF!") + [0] * 4 + uhr("%02d:%02d" % (now.tm_hour, now.tm_min))   # laeuft durch (breiter als 32)
 
 
 def screen_menu(items, sel, title=None):

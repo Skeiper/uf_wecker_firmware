@@ -301,6 +301,8 @@ def test_matrix_bildschirme():
         wk.mode = mode
         sp = wk.render(now, ("uf-Wecker", "12345678", "192.168.4.1"))
         assert len(sp) >= 32 and all(0 <= c <= 255 for c in sp), mode
+    wk.mode = "alarm"
+    assert wk.render(now)[:35] == matrix.text("STAHN UF!") and len(wk.render(now)) > 32, "Lauftext"
     wk.mode = "clock"
     uhr = wk.render(now)
     assert len(uhr) == 32 and uhr[8:14] == matrix.ziffer("6") and uhr[31] & 128, "06:30 mit Alarm-Punkt"
