@@ -1,6 +1,7 @@
 """uf! - Wecker auf ESP32-S3-Zero mit CircuitPython (Box- und Wolken-Variante).
 Hardware: Box = Waveshare 2,9" E-Paper V2 + Universal Driver HAT, Wolke = LED-Matrix MAX7219 32 x 8;
-beide: MAX98357A, EN2424-Drehgeber, TTP223, NeoPixel.
+beide: MAX98357A, EN2424-Drehgeber, TTP223, NeoPixel, DCF77-Funkmodul, Uhr DS3231.
+Zeit: Funk (DCF77) stellt die Uhr, DS3231 haelt sie, WLAN nur als Ersatz (WLAN stoert den Funkempfang).
 WLAN einrichten: Menue "WLAN" (Hotspot + Handy) oder am PC settings.toml auf dem Laufwerk CIRCUITPY bearbeiten."""
 import os
 import time
@@ -11,6 +12,7 @@ import rotaryio
 import keypad
 import neopixel
 import rtc
+import supervisor
 import audiobusio
 import audiocore
 import audiomixer
@@ -20,6 +22,8 @@ import adafruit_ntp
 from adafruit_httpserver import Server, Response, GET, POST
 
 import bildschirm
+import ds3231
+import funkzeit
 import logik
 import matrix
 import speicher
@@ -32,7 +36,7 @@ try:
 except ImportError:
     audiomp3 = None
 
-# ---------------- Pins (ESP32-S3-Zero, nur Stiftleisten-Pins; GPIO21 = Board-LED, GPIO43 = Boot-Ausgaben) ----
+# ---------------- Pins (ESP32-S3-Zero; GPIO21 = Board-LED) ----
 P = microcontroller.pin
 PIN_EPD_BUSY, PIN_EPD_RST, PIN_EPD_DC = P.GPIO1, P.GPIO2, P.GPIO3
 PIN_EPD_CS, PIN_EPD_CLK, PIN_EPD_DIN = P.GPIO4, P.GPIO5, P.GPIO6     # Wolke: LED-Matrix CS, CLK, DIN
@@ -40,13 +44,16 @@ PIN_I2S_BCLK, PIN_I2S_LRC, PIN_I2S_DIN = P.GPIO7, P.GPIO8, P.GPIO9
 PIN_ENC_A, PIN_ENC_B, PIN_ENC_SW = P.GPIO10, P.GPIO11, P.GPIO12
 PIN_LED = P.GPIO13
 PIN_TOUCH = P.GPIO44                     # Pin "RX"
+PIN_DCF = P.GPIO43                       # Pin "TX" (Boot-Ausgaben, darum 1 kOhm im Draht zum Funkmodul)
+PIN_SDA, PIN_SCL = P.GPIO17, P.GPIO18    # Pads an der Modul-Unterseite
 
 VARIANTE = os.getenv("WECKER_VARIANTE", "box")
 DREHEN = os.getenv("WECKER_DREHEN", 0) in (1, "1", True)
 TOENE = "toene"
 FULL_REFRESH_EVERY = 60                  # nach so vielen Teil-Aktualisierungen eine volle (gegen Geisterbilder)
 WLAN_RETRY_S = 600
-NTP_EVERY_S = 6 * 3600
+FUNK_WARTEN_S = 25 * 3600               # so lange ohne Funk, dann WLAN als Ersatz
+FUNK_WARTEN_START_S = 600               # ohne gueltige Zeit nur 10 min auf den Funk warten
 
 
 # ---------------- Ton ----------------
@@ -216,6 +223,7 @@ def zugaenge(daten):
 
 
 def verbinden(daten):
+    wifi.radio.enabled = True
     if wifi.radio.connected:
         return True
     bekannt = zugaenge(daten)
@@ -237,11 +245,33 @@ def verbinden(daten):
 def zeit_holen():
     try:
         ntp = adafruit_ntp.NTP(socketpool.SocketPool(wifi.radio), tz_offset=0)
-        rtc.RTC().datetime = ntp.datetime          # interne Uhr laeuft in UTC, zeit.py rechnet Ortszeit
-        return True
+        return int(time.mktime(ntp.datetime))       # CircuitPython: mktime ohne Zeitzone = UTC
     except (OSError, RuntimeError, ValueError) as e:
         print("Zeit holen geht nicht:", e)
-        return False
+        return None
+
+
+def stellen(utc, i2c):
+    """Interne Uhr (UTC, zeit.py rechnet Ortszeit) und DS3231 stellen."""
+    rtc.RTC().datetime = zeit.struct(utc)
+    if i2c:
+        try:
+            ds3231.schreiben(i2c, utc)
+        except (OSError, RuntimeError) as e:
+            print("DS3231 schreiben geht nicht:", e)
+
+
+def uhr_starten():
+    """DS3231 oeffnen und die Zeit daraus uebernehmen. -> (i2c oder None, Zeit gueltig)"""
+    try:
+        i2c = busio.I2C(PIN_SCL, PIN_SDA)
+        utc = ds3231.lesen(i2c)
+    except (OSError, RuntimeError, ValueError) as e:     # nicht angeschlossen / keine Pull-ups
+        print("Keine Uhr DS3231:", e)
+        return None, False
+    if utc is not None:
+        rtc.RTC().datetime = zeit.struct(utc)
+    return i2c, utc is not None
 
 
 def _feld(form, name):
@@ -258,6 +288,7 @@ class Einrichtung:
 
     def __init__(self, daten, speichern):
         self.daten, self.speichern, self.fertig = daten, speichern, False
+        wifi.radio.enabled = True
         try:
             self.netze = sorted({n.ssid for n in wifi.radio.start_scanning_networks() if n.ssid})
         finally:
@@ -318,7 +349,10 @@ def main(max_runden=None):
     if not zugaenge(daten):
         wk.mode, wk.last_input = "wlan", time.monotonic()         # erstes Einschalten: gleich einrichten
 
-    zeit_ok, naechster_versuch = False, 0
+    i2c, zeit_ok = uhr_starten()
+    dcf = keypad.Keys((PIN_DCF,), value_when_pressed=False, pull=True)   # pull: viele Module haben Open-Collector
+    funk = (funkzeit.Empfang(True), funkzeit.Empfang(False))
+    gestellt, naechster_versuch = time.monotonic(), 0
     einrichtung, last_hour, prev_mode = None, None, None
     runde = 0
     while max_runden is None or runde < max_runden:
@@ -336,13 +370,29 @@ def main(max_runden=None):
                     wk.handle(name, None, t)
                 ev = keys.events.get()
 
-        # WLAN + Uhrzeit nur in der Uhr-Anzeige (Verbinden blockiert bis ~10 s)
-        if wk.mode == "clock" and t >= naechster_versuch:
-            if verbinden(daten) and zeit_holen():
-                zeit_ok, naechster_versuch = True, t + NTP_EVERY_S
+        ev = dcf.events.get()                    # Flanken mit Zeitstempel, auch waehrend das Display zeichnet
+        while ev:
+            for f in funk:
+                f.flanke(not ev.pressed, ev.timestamp)
+                if f.ergebnis:
+                    utc, ms = f.ergebnis
+                    f.ergebnis = None
+                    stellen(utc + round(((supervisor.ticks_ms() - ms) % funkzeit.WRAP) / 1000), i2c)
+                    zeit_ok, gestellt, wk.dirty = True, t, True
+                    print("Zeit per Funk gestellt")
+            ev = dcf.events.get()
+
+        # WLAN nur als Ersatz, wenn der Funk zu lange nichts liefert; nur in der Uhr-Anzeige (blockiert bis ~10 s)
+        warten = FUNK_WARTEN_S if zeit_ok else FUNK_WARTEN_START_S
+        if wk.mode == "clock" and t >= naechster_versuch and t - gestellt >= warten:
+            utc = zeit_holen() if verbinden(daten) else None
+            if utc is not None:
+                stellen(utc, i2c)
+                zeit_ok, gestellt = True, t
             else:
                 naechster_versuch = t + WLAN_RETRY_S
-                wk.dirty = True
+            wifi.radio.enabled = False           # WLAN aus, sonst stoert es den Funk
+            wk.dirty = True
 
         if wk.mode == "wlan" and einrichtung is None:
             einrichtung = Einrichtung(daten, speichern)
@@ -350,7 +400,7 @@ def main(max_runden=None):
         if einrichtung:
             einrichtung.poll()
             if einrichtung.fertig:
-                wk.mode, wk.dirty, naechster_versuch = "clock", True, 0
+                wk.mode, wk.dirty, naechster_versuch, gestellt = "clock", True, 0, -FUNK_WARTEN_S
             if wk.mode != "wlan":
                 einrichtung.stop()
                 einrichtung = None

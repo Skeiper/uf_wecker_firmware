@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 HIER = os.path.dirname(os.path.abspath(__file__))
 os.chdir(os.path.join(HIER, ".."))
 sys.path.insert(0, os.getcwd())
-import zeit, logik, speicher, webseite  # noqa: E402
+import zeit, logik, speicher, webseite, funkzeit, ds3231  # noqa: E402
 
 
 # ---------------- Zeitzone ----------------
@@ -155,6 +155,72 @@ def test_webseite():
     assert isinstance(webseite.pruefen("x" * 33, "", ""), str)
 
 
+# ---------------- Funkzeit DCF77 und Uhr DS3231 ----------------
+def dcf_bits(utc):
+    """Bits einer Minute, wie der Sender sie vor der Minute utc (Ortszeit Schweiz) schickt."""
+    lok = zeit.struct(utc + zeit.offset(zeit.struct(utc)))
+    sommer = zeit.offset(zeit.struct(utc)) == 7200
+    def bcd(n, gew):
+        out = []
+        for g in reversed(gew):
+            out.insert(0, 1 if n >= g else 0); n -= g if n >= g else 0
+        return out
+    b = [0] * 17 + [int(sommer), int(not sommer), 0, 1]
+    mi = bcd(lok.tm_min, (1, 2, 4, 8, 10, 20, 40)); b += mi + [sum(mi) % 2]
+    h = bcd(lok.tm_hour, (1, 2, 4, 8, 10, 20)); b += h + [sum(h) % 2]
+    dat = (bcd(lok.tm_mday, (1, 2, 4, 8, 10, 20)) + bcd(lok.tm_wday + 1, (1, 2, 4))
+           + bcd(lok.tm_mon, (1, 2, 4, 8, 10)) + bcd(lok.tm_year - 2000, (1, 2, 4, 8, 10, 20, 40, 80)))
+    return b + dat + [sum(dat) % 2]
+
+
+def senden(empfaenger, utc0, minuten, ms0=1000, puls_pegel=True, stoerung=None):
+    """Flanken fuer mehrere Minuten an die Empfaenger; Minute k beginnt bei ms0 + k*60000."""
+    for k in range(minuten):
+        bits = dcf_bits(utc0 + 60 * (k + 1))
+        for sek, bit in enumerate(bits):
+            ms = ms0 + k * 60000 + sek * 1000
+            if stoerung and (k, sek) == stoerung:
+                ms += 400
+            for e in empfaenger:
+                e.flanke(puls_pegel, ms % funkzeit.WRAP)
+                e.flanke(not puls_pegel, (ms + (200 if bit else 100)) % funkzeit.WRAP)
+    for e in empfaenger:                                            # Puls der Sekunde 0 nach der letzten Marke
+        e.flanke(puls_pegel, (ms0 + minuten * 60000) % funkzeit.WRAP)
+
+
+def test_funkzeit():
+    for jahr_monat in ((2026, 11), (2027, 7)):                      # Winter- und Sommerzeit
+        utc0 = int(datetime(*jahr_monat, 28, 21, 13, tzinfo=timezone.utc).timestamp())
+        assert funkzeit.dekodieren(dcf_bits(utc0)) == utc0
+        richtig, falsch = funkzeit.Empfang(True), funkzeit.Empfang(False)
+        senden([richtig, falsch], utc0 - 180, 3)
+        assert richtig.ergebnis == (utc0, 1000 + 180000), richtig.ergebnis
+        assert falsch.ergebnis is None, "falsche Polaritaet darf nichts liefern"
+    e = funkzeit.Empfang(False)                                     # invertiertes Modul, ueber den ms-Ueberlauf
+    senden([e], utc0 - 180, 3, ms0=funkzeit.WRAP - 70000, puls_pegel=False)
+    assert e.ergebnis and e.ergebnis[0] == utc0
+    e = funkzeit.Empfang(True)                                      # Stoerung in Minute 2: keine 2 guten Minuten
+    senden([e], utc0 - 180, 3, stoerung=(1, 30))
+    assert e.ergebnis is None
+    b = dcf_bits(utc0); b[25] ^= 1
+    assert funkzeit.dekodieren(b) is None, "Paritaet"
+
+
+def test_ds3231():
+    class Chip:                                                     # DS3231-Register als Attrappe
+        def __init__(self): self.reg = bytearray(19); self.reg[0x0F] = 0x80     # neu: OSF gesetzt
+        def try_lock(self): return True
+        def unlock(self): pass
+        def writeto(self, adr, d): assert adr == 0x68; self.reg[d[0]:d[0] + len(d) - 1] = d[1:]
+        def writeto_then_readfrom(self, adr, w, buf): buf[:] = self.reg[w[0]:w[0] + len(buf)]
+    c = Chip()
+    assert ds3231.lesen(c) is None, "ohne gestellte Zeit ungueltig"
+    utc = int(datetime(2026, 12, 31, 23, 59, 58, tzinfo=timezone.utc).timestamp())
+    ds3231.schreiben(c, utc)
+    assert ds3231.lesen(c) == utc and not c.reg[0x0F] & 0x80
+    assert zeit.utc_sekunden(2028, 2, 29, 12, 0) == int(datetime(2028, 2, 29, 12, tzinfo=timezone.utc).timestamp())
+
+
 # ---------------- code.py mit Attrappen ----------------
 def attrappen():
     def mod(name, **kw):
@@ -170,7 +236,9 @@ def attrappen():
         def configure(self, **k): pass
         def unlock(self): pass
         def write(self, d): SPI.geschrieben += len(d)
-    mod("busio", SPI=SPI)
+    def I2C(scl, sda): raise RuntimeError("No pull up found on SDA or SCL")   # ohne Uhrmodul
+    mod("busio", SPI=SPI, I2C=I2C)
+    mod("supervisor", ticks_ms=lambda: int(time.monotonic() * 1000) % (1 << 29))
 
     class DIO:
         def __init__(self, p): self.value = False; self.direction = None
