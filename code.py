@@ -426,7 +426,9 @@ def main(max_runden=None):
 if __name__ == "__main__":
     try:
         main()
-    except Exception as e:                   # sonst bleibt der Wecker bis zum Ausstecken stehen
-        print("Absturz, Neustart in 5 s:", repr(e))
+    except Exception as e:
+        if supervisor.runtime.usb_connected:  # am PC: stehen bleiben, damit man den Fehler lesen kann
+            raise
+        print("Absturz, Neustart in 5 s:", repr(e))   # sonst bleibt der Wecker bis zum Ausstecken stehen
         time.sleep(5)
         microcontroller.reset()
