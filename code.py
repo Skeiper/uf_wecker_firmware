@@ -94,6 +94,7 @@ class Ton:
                 self.mixer = audiomixer.Mixer(voice_count=1, sample_rate=s.sample_rate, channel_count=s.channel_count,
                                               bits_per_sample=s.bits_per_sample, samples_signed=True, buffer_size=4096)
                 self.i2s.play(self.mixer)
+                self.mixer.voice[0].level = 0        # Stimme startet sonst mit voller Stufe
                 self.mixer.voice[0].play(s, loop=True)
                 return
             except (OSError, ValueError, AttributeError) as e:
@@ -107,7 +108,7 @@ class Ton:
     def start(self, name, volume):
         self._spielen(name)
         self.ziel, self.rampe = volume, time.monotonic()
-        self._pegel(max(20, volume - 45))
+        self._pegel(0)
 
     def preview(self, name, volume, seconds=4):
         self._spielen(name)
@@ -136,8 +137,8 @@ class Ton:
         if self.ende is not None and t > self.ende:
             self._aus()
         if self.rampe is not None:
-            start = max(20, self.ziel - 45)
-            self._pegel(start + (self.ziel - start) * min(1.0, (t - self.rampe) / self.RAMPE_S))
+            k = min(1.0, (t - self.rampe) / self.RAMPE_S)
+            self._pegel(self.ziel * k * k)       # quadratisch: das Ohr hoert logarithmisch, linear klaenge sofort laut
 
 
 # ---------------- Licht ----------------
