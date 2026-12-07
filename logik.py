@@ -17,15 +17,16 @@ DEFAULTS = {"alarm_h": 6, "alarm_m": 30, "alarm_on": True, "volume": 70, "tone":
 
 
 class Wecker:
-    MENU = ["Lautstärke", "Weckton", "Weckzeit", "Alarm", "Licht", "WLAN", "Update", "Zurück"]
-    EDIT_MODES = ("menu", "volume", "light", "time", "tone")
+    MENU = ["Lautstärke", "Weckton", "Weckzeit", "Alarm", "Einstellungen", "Zurück"]
+    SETTINGS = ["Licht", "WLAN", "Update", "Zurück"]      # Untermenue "Einstellungen"
+    EDIT_MODES = ("menu", "settings", "volume", "light", "time", "tone")
 
     def __init__(self, cfg, ton, licht, speichern):
         self.cfg = dict(DEFAULTS)
         self.cfg.update(cfg)
         self.ton, self.licht, self.speichern = ton, licht, speichern
         self.bild = b                 # Bildschirme: bildschirm (E-Paper) oder matrix (LED-Matrix der Wolke)
-        self.mode = "clock"           # clock | menu | volume | tone | light | time | alarm | wlan | update
+        self.mode = "clock"           # clock | menu | settings | volume | tone | light | time | alarm | wlan | update
         self.sel = self.tone_sel = 0
         self.edit = {}
         self.last_input = 0.0
@@ -74,11 +75,12 @@ class Wecker:
             elif ev == "touch":
                 self.light_until = t + LIGHT_ON_S
                 self.light(True)
-        elif self.mode == "menu":
+        elif self.mode in ("menu", "settings"):
+            items = self.MENU if self.mode == "menu" else self.SETTINGS
             if ev == "rot":
-                self.sel = (self.sel + val) % len(self.MENU)
+                self.sel = (self.sel + val) % len(items)
             elif ev == "press":
-                item = self.MENU[self.sel]
+                item = items[self.sel]
                 if item == "Lautstärke":
                     self.mode = "volume"
                 elif item == "Weckton":
@@ -102,6 +104,10 @@ class Wecker:
                     self.mode = "wlan"
                 elif item == "Update":
                     self.mode = "update"
+                elif item == "Einstellungen":
+                    self.mode, self.sel = "settings", 0
+                elif self.mode == "settings":    # Zurück aus dem Untermenue
+                    self.mode, self.sel = "menu", self.MENU.index("Einstellungen")
                 else:
                     self.mode = "clock"
         elif self.mode == "volume":
@@ -133,7 +139,7 @@ class Wecker:
             elif ev == "press":
                 self.save()
                 self.light(False)
-                self.mode = "menu"
+                self.mode = "settings"
         elif self.mode == "time":
             e = self.edit
             if ev == "rot":
@@ -217,6 +223,8 @@ class Wecker:
             items = list(self.MENU)
             items[3] = "Alarm %s" % ("AN" if self.cfg["alarm_on"] else "AUS")
             return self.bild.screen_menu(items, self.sel)
+        if self.mode == "settings":
+            return self.bild.screen_menu(self.SETTINGS, self.sel, title="EINSTELLUNGEN")
         if self.mode == "volume":
             return self.bild.screen_value("LAUTSTÄRKE", self.cfg["volume"])
         if self.mode == "light":

@@ -97,7 +97,9 @@ def test_weckzeit_einstellen():
 def test_menue_wlan_und_abbrechen():
     wk, _, _, _ = neuer_wecker()
     wk.handle("press", None, 0)
-    wk.handle("rot", logik.Wecker.MENU.index("WLAN"), 1)
+    wk.handle("rot", logik.Wecker.MENU.index("Einstellungen"), 1)
+    wk.handle("press", None, 1)
+    wk.handle("rot", logik.Wecker.SETTINGS.index("WLAN"), 1)
     wk.handle("press", None, 2)
     assert wk.mode == "wlan"
     wk.tick(*lokal(12, 0), t=100)
@@ -106,10 +108,31 @@ def test_menue_wlan_und_abbrechen():
     assert wk.mode == "clock"
 
 
+def test_untermenue_einstellungen():
+    wk, _, _, licht = neuer_wecker(light=40)
+    wk.handle("press", None, 0)
+    wk.handle("rot", logik.Wecker.MENU.index("Einstellungen"), 1)
+    wk.handle("press", None, 2)
+    assert wk.mode == "settings" and wk.sel == 0
+    wk.handle("press", None, 3)                                    # Licht
+    assert wk.mode == "light" and licht[-1] > 0
+    wk.handle("rot", 2, 4); wk.handle("press", None, 5)
+    assert wk.mode == "settings" and wk.cfg["light"] == 50, "zurueck ins Untermenue"
+    wk.handle("rot", logik.Wecker.SETTINGS.index("Zurück"), 6); wk.handle("press", None, 7)
+    assert wk.mode == "menu" and logik.Wecker.MENU[wk.sel] == "Einstellungen"
+    wk.handle("rot", 1, 8); wk.handle("press", None, 9)            # Zurück im Hauptmenue
+    assert wk.mode == "clock"
+    wk.mode, wk.sel = "settings", 0
+    wk.tick(*lokal(12, 0), t=100)
+    assert wk.mode == "clock", "Untermenue laeuft nach 30 s ab"
+
+
 def test_menue_update():
     wk, _, _, _ = neuer_wecker()
     wk.handle("press", None, 0)
-    wk.handle("rot", logik.Wecker.MENU.index("Update"), 1)
+    wk.handle("rot", logik.Wecker.MENU.index("Einstellungen"), 1)
+    wk.handle("press", None, 1)
+    wk.handle("rot", logik.Wecker.SETTINGS.index("Update"), 1)
     wk.handle("press", None, 2)
     assert wk.mode == "update"
     wk.handle("press", None, 3)
@@ -119,7 +142,7 @@ def test_menue_update():
 def test_alle_bildschirme_zeichnen():
     wk, _, _, _ = neuer_wecker()
     now, _ = lokal(6, 30)
-    for mode in ("clock", "alarm", "menu", "volume", "light", "tone", "wlan", "update"):
+    for mode in ("clock", "alarm", "menu", "settings", "volume", "light", "tone", "wlan", "update"):
         wk.mode = mode
         assert len(wk.render(now, ("uf-Wecker", "12345678", "192.168.4.1")).buf) == 4736
     wk.mode = "time"; wk.edit = {"h": 6, "m": 30, "f": 1}
@@ -376,7 +399,7 @@ def test_matrix_bildschirme():
     wk, _, _, _ = neuer_wecker()
     wk.bild = matrix
     now, _ = lokal(6, 30)
-    for mode in ("clock", "alarm", "menu", "volume", "light", "tone", "wlan", "update"):
+    for mode in ("clock", "alarm", "menu", "settings", "volume", "light", "tone", "wlan", "update"):
         wk.mode = mode
         sp = wk.render(now, ("uf-Wecker", "12345678", "192.168.4.1"))
         assert len(sp) >= 32 and all(0 <= c <= 255 for c in sp), mode
