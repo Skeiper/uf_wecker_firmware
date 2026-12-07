@@ -79,6 +79,7 @@ def test_alarm_stoppt_nach_15_min():
 def test_menue_zeitablauf_speichert_lautstaerke():
     wk, _, gespeichert, _ = neuer_wecker(volume=70)
     wk.handle("press", None, 0)                                    # Menue
+    wk.handle("rot", logik.Wecker.MENU.index("Lautstärke"), 1)
     wk.handle("press", None, 1)                                    # Lautstaerke
     wk.handle("rot", -1, 2); wk.handle("rot", -1, 3)
     wk.tick(*lokal(12, 0), t=40)                                   # 30 s ohne Eingabe
@@ -88,7 +89,7 @@ def test_menue_zeitablauf_speichert_lautstaerke():
 def test_weckzeit_einstellen():
     wk, _, gespeichert, _ = neuer_wecker(alarm_h=6, alarm_m=30, alarm_on=False)
     wk.handle("press", None, 0)
-    wk.handle("rot", 2, 1); wk.handle("press", None, 2)            # Weckzeit
+    wk.handle("press", None, 2)                                    # Weckzeit (erster Punkt)
     wk.handle("rot", 1, 3); wk.handle("press", None, 4)            # Stunde 7
     wk.handle("rot", -5, 5); wk.handle("press", None, 6)           # Minute 25
     assert gespeichert[-1]["alarm_h"] == 7 and gespeichert[-1]["alarm_m"] == 25 and gespeichert[-1]["alarm_on"]

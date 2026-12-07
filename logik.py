@@ -17,7 +17,7 @@ DEFAULTS = {"alarm_h": 6, "alarm_m": 30, "alarm_on": True, "volume": 70, "tone":
 
 
 class Wecker:
-    MENU = ["Lautstärke", "Weckton", "Weckzeit", "Alarm", "Einstellungen", "Zurück"]
+    MENU = ["Weckzeit", "Alarm", "Lautstärke", "Weckton", "Einstellungen", "Zurück"]
     SETTINGS = ["Licht", "WLAN", "Update", "Zurück"]      # Untermenue "Einstellungen"
     EDIT_MODES = ("menu", "settings", "volume", "light", "time", "tone")
 
@@ -221,7 +221,7 @@ class Wecker:
             return self.bild.screen_alarm(now)
         if self.mode == "menu":
             items = list(self.MENU)
-            items[3] = "Alarm %s" % ("AN" if self.cfg["alarm_on"] else "AUS")
+            items[self.MENU.index("Alarm")] = "Alarm %s" % ("AN" if self.cfg["alarm_on"] else "AUS")
             return self.bild.screen_menu(items, self.sel)
         if self.mode == "settings":
             return self.bild.screen_menu(self.SETTINGS, self.sel, title="EINSTELLUNGEN")
