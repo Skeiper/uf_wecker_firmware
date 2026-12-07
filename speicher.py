@@ -3,6 +3,7 @@ Grund: CircuitPython-Programme duerfen nicht ins USB-Laufwerk schreiben, solange
 import json
 
 MAGIC = b"UF1"
+UPDATE = 0x55        # im letzten NVM-Byte: naechster Start ist ein Update (siehe boot.py)
 
 
 def lesen(nvm):

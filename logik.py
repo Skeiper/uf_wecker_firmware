@@ -17,7 +17,7 @@ DEFAULTS = {"alarm_h": 6, "alarm_m": 30, "alarm_on": True, "volume": 70, "tone":
 
 
 class Wecker:
-    MENU = ["Lautstärke", "Weckton", "Weckzeit", "Alarm", "Licht", "WLAN", "Zurück"]
+    MENU = ["Lautstärke", "Weckton", "Weckzeit", "Alarm", "Licht", "WLAN", "Update", "Zurück"]
     EDIT_MODES = ("menu", "volume", "light", "time", "tone")
 
     def __init__(self, cfg, ton, licht, speichern):
@@ -25,7 +25,7 @@ class Wecker:
         self.cfg.update(cfg)
         self.ton, self.licht, self.speichern = ton, licht, speichern
         self.bild = b                 # Bildschirme: bildschirm (E-Paper) oder matrix (LED-Matrix der Wolke)
-        self.mode = "clock"           # clock | menu | volume | tone | light | time | alarm | wlan
+        self.mode = "clock"           # clock | menu | volume | tone | light | time | alarm | wlan | update
         self.sel = self.tone_sel = 0
         self.edit = {}
         self.last_input = 0.0
@@ -37,6 +37,7 @@ class Wecker:
         self.epoch = 0                # letzte bekannte Ortszeit in Sekunden (fuer Snooze)
         self.minute = None
         self.dirty = True             # Bildschirm neu zeichnen
+        self.update_text = "Neustart"
 
     def save(self):
         self.speichern(self.cfg)
@@ -55,6 +56,8 @@ class Wecker:
                 self.snooze()
             elif ev == "press":
                 self.alarm_off()
+            return
+        if self.mode == "update":                # code.py startet gleich neu
             return
         if self.mode == "wlan":
             if ev == "press":
@@ -97,6 +100,8 @@ class Wecker:
                     self.light(True)
                 elif item == "WLAN":
                     self.mode = "wlan"
+                elif item == "Update":
+                    self.mode = "update"
                 else:
                     self.mode = "clock"
         elif self.mode == "volume":
@@ -222,3 +227,5 @@ class Wecker:
             return self.bild.screen_time(self.edit["h"], self.edit["m"], self.edit["f"])
         if self.mode == "wlan":
             return self.bild.screen_wlan(*(wlan or ("...", "...", "...")))
+        if self.mode == "update":
+            return self.bild.screen_menu([self.update_text], 0, title="UPDATE")

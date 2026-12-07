@@ -2,7 +2,8 @@
 Hardware: Box = Waveshare 2,9" E-Paper V2 + Universal Driver HAT, Wolke = LED-Matrix MAX7219 32 x 8;
 beide: MAX98357A, EN2424-Drehgeber, TTP223, NeoPixel, DCF77-Funkmodul, Uhr DS3231.
 Zeit: Funk (DCF77) stellt die Uhr, DS3231 haelt sie, WLAN nur als Ersatz (WLAN stoert den Funkempfang).
-WLAN einrichten: Menue "WLAN" (Hotspot + Handy) oder am PC settings.toml auf dem Laufwerk CIRCUITPY bearbeiten."""
+WLAN einrichten: Menue "WLAN" (Hotspot + Handy) oder am PC settings.toml auf dem Laufwerk CIRCUITPY bearbeiten.
+Update: Menue "Update" holt das Programm aus dem oeffentlichen Repo UPDATE_QUELLE."""
 import os
 import time
 import gc
@@ -12,6 +13,7 @@ import rotaryio
 import keypad
 import neopixel
 import rtc
+import storage
 import supervisor
 import audiobusio
 import audiocore
@@ -52,6 +54,7 @@ DREHEN = os.getenv("WECKER_DREHEN", 0) in (1, "1", True)
 TOENE = "toene"
 FULL_REFRESH_EVERY = 60                  # nach so vielen Teil-Aktualisierungen eine volle (gegen Geisterbilder)
 WLAN_RETRY_S = 600
+UPDATE_QUELLE = "https://api.github.com/repos/Skeiper/uf_wecker_firmware/contents?ref=main"
 FUNK_WARTEN_S = 25 * 3600               # so lange ohne Funk, dann WLAN als Ersatz
 FUNK_WARTEN_START_S = 600               # ohne gueltige Zeit nur 10 min auf den Funk warten
 
@@ -326,6 +329,55 @@ class Einrichtung:
         wifi.radio.stop_ap()
 
 
+# ---------------- Update ----------------
+def update(daten):
+    """Programmdateien aus UPDATE_QUELLE holen. Erst alles als .neu laden, dann tauschen:
+    bricht unterwegs etwas ab, bleibt das alte Programm unveraendert."""
+    if not verbinden(daten):
+        return False
+    import ssl
+    import adafruit_requests
+    http = adafruit_requests.Session(socketpool.SocketPool(wifi.radio), ssl.create_default_context())
+    kopf = {"User-Agent": "uf-wecker"}           # GitHub verlangt einen
+    neu = []
+    try:
+        r = http.get(UPDATE_QUELLE, headers=kopf)
+        if r.status_code != 200:
+            raise ValueError("Liste: HTTP %d" % r.status_code)
+        liste = [f for f in r.json() if f["type"] == "file" and (f["name"].endswith(".py") or f["name"] == "schrift.bin")]
+        r.close()
+        if "code.py" not in [f["name"] for f in liste]:
+            raise ValueError("kein code.py in der Quelle")
+        for f in liste:
+            r = http.get(f["download_url"], headers=kopf)
+            if r.status_code != 200:
+                raise ValueError("%s: HTTP %d" % (f["name"], r.status_code))
+            n = 0
+            neu.append(f["name"])
+            with open(f["name"] + ".neu", "wb") as d:
+                for stueck in r.iter_content(1024):
+                    d.write(stueck)
+                    n += len(stueck)
+            r.close()
+            if n != f["size"]:
+                raise ValueError("%s unvollstaendig (%d von %d Bytes)" % (f["name"], n, f["size"]))
+    except (OSError, RuntimeError, ValueError, KeyError) as e:
+        print("Update geht nicht:", e)
+        for name in neu:
+            try:
+                os.remove(name + ".neu")
+            except OSError:
+                pass
+        return False
+    for name in neu:
+        try:
+            os.remove(name)                       # FAT: rename ueberschreibt nicht
+        except OSError:
+            pass
+        os.rename(name + ".neu", name)
+    return True
+
+
 # ---------------- Hauptprogramm ----------------
 def main(max_runden=None):
     nvm = microcontroller.nvm
@@ -344,6 +396,14 @@ def main(max_runden=None):
     pos = enc.position
     knopf = keypad.Keys((PIN_ENC_SW,), value_when_pressed=False, pull=True)
     touch = keypad.Keys((PIN_TOUCH,), value_when_pressed=True, pull=False)
+
+    if not storage.getmount("/").readonly:       # boot.py hat das Laufwerk fuer ein Update freigegeben
+        wk.mode, wk.update_text = "update", "Lade..."
+        anzeige.show(wk.render(None), full=True)
+        wk.update_text = "Fertig" if update(daten) else "Fehler"
+        anzeige.show(wk.render(None), full=True)
+        time.sleep(3)
+        microcontroller.reset()                   # normaler Start, Laufwerk wieder fuer den PC
 
     anzeige.show(wk.bild.screen_logo(), full=True)
     licht(1.0); time.sleep(0.5); licht(0)                         # kurzer Lichttest beim Start
@@ -421,6 +481,9 @@ def main(max_runden=None):
                 last_hour = hour
             prev_mode = wk.mode
             gc.collect()
+        if wk.mode == "update":                  # Neustart, boot.py gibt dann das Laufwerk zum Schreiben frei
+            nvm[-1] = speicher.UPDATE
+            microcontroller.reset()
         time.sleep(0.02)
 
 

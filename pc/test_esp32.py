@@ -106,10 +106,20 @@ def test_menue_wlan_und_abbrechen():
     assert wk.mode == "clock"
 
 
+def test_menue_update():
+    wk, _, _, _ = neuer_wecker()
+    wk.handle("press", None, 0)
+    wk.handle("rot", logik.Wecker.MENU.index("Update"), 1)
+    wk.handle("press", None, 2)
+    assert wk.mode == "update"
+    wk.handle("press", None, 3)
+    assert wk.mode == "update", "waehrend des Updates keine Bedienung"
+
+
 def test_alle_bildschirme_zeichnen():
     wk, _, _, _ = neuer_wecker()
     now, _ = lokal(6, 30)
-    for mode in ("clock", "alarm", "menu", "volume", "light", "tone", "wlan"):
+    for mode in ("clock", "alarm", "menu", "volume", "light", "tone", "wlan", "update"):
         wk.mode = mode
         assert len(wk.render(now, ("uf-Wecker", "12345678", "192.168.4.1")).buf) == 4736
     wk.mode = "time"; wk.edit = {"h": 6, "m": 30, "f": 1}
@@ -253,6 +263,7 @@ def attrappen():
         def show(self): pass
     mod("neopixel", NeoPixel=NP, GRB="GRB", GRBW="GRBW")
     mod("rtc", RTC=lambda: ns())
+    mod("storage", getmount=lambda p: ns(readonly=True))
 
     class I2S:
         playing = False
@@ -365,7 +376,7 @@ def test_matrix_bildschirme():
     wk, _, _, _ = neuer_wecker()
     wk.bild = matrix
     now, _ = lokal(6, 30)
-    for mode in ("clock", "alarm", "menu", "volume", "light", "tone", "wlan"):
+    for mode in ("clock", "alarm", "menu", "volume", "light", "tone", "wlan", "update"):
         wk.mode = mode
         sp = wk.render(now, ("uf-Wecker", "12345678", "192.168.4.1"))
         assert len(sp) >= 32 and all(0 <= c <= 255 for c in sp), mode
@@ -415,6 +426,52 @@ def test_code_durchlauf_wolke():
         del os.environ["WECKER_VARIANTE"]
         sys.modules.pop("code", None)
     assert radio.connected and SPI.geschrieben > 0
+
+
+def test_update_tauscht_erst_wenn_alles_geladen():
+    import tempfile
+    attrappen()
+    sys.modules.pop("code", None)
+    import code as wecker_code
+    ns = types.SimpleNamespace
+    dateien = {"code.py": b"neu code", "logik.py": b"neu logik", "schrift.bin": b"\x01\x02"}
+
+    class Antwort:
+        def __init__(self, status, daten): self.status_code, self.daten = status, daten
+        def json(self): return self.daten
+        def iter_content(self, n): return [self.daten[i:i + n] for i in range(0, len(self.daten), n)]
+        def close(self): pass
+
+    def session(kaputt=None):
+        liste = [{"type": "file", "name": n, "size": len(d), "download_url": "u/" + n} for n, d in dateien.items()]
+        liste += [{"type": "dir", "name": "pc", "size": 0, "download_url": None},
+                  {"type": "file", "name": "LIESMICH.md", "size": 3, "download_url": "u/LIESMICH.md"}]
+        def get(url, headers=None):
+            if url == wecker_code.UPDATE_QUELLE:
+                return Antwort(200, liste)
+            n = url[2:]
+            return Antwort(200, dateien[n][:-1] if n == kaputt else dateien[n])
+        return lambda pool, ctx: ns(get=get)
+
+    sys.modules["ssl"] = ns(create_default_context=lambda: None)
+    wecker_code.verbinden = lambda d: True
+    alt = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        os.chdir(tmp)
+        try:
+            for n in dateien:
+                open(n, "wb").write(b"alt")
+            sys.modules["adafruit_requests"] = ns(Session=session(kaputt="logik.py"))
+            assert not wecker_code.update({})
+            assert sorted(os.listdir()) == sorted(dateien), "keine .neu-Reste"
+            assert all(open(n, "rb").read() == b"alt" for n in dateien), "bei Fehler nichts getauscht"
+            sys.modules["adafruit_requests"] = ns(Session=session())
+            assert wecker_code.update({})
+            assert sorted(os.listdir()) == sorted(dateien), "nur .py und schrift.bin"
+            assert all(open(n, "rb").read() == d for n, d in dateien.items())
+        finally:
+            os.chdir(alt)
+            sys.modules.pop("code", None)
 
 
 if __name__ == "__main__":
