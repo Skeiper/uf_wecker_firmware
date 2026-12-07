@@ -1,5 +1,5 @@
 """Am PC ausfuehren (braucht numpy): erzeugt die eingebauten Wecktoene als WAV-Schleifen in ../toene/.
-Gleiche Klaenge wie make_sounds() in programm/wecker.py, aber je nur eine Periode (der Wecker spielt sie in Schleife)
+Gleiche Klaenge wie die fruehere Pi-Version, aber je nur eine Periode (der Wecker spielt sie in Schleife)
 und mit 16 kHz, damit sie wenig Platz auf dem ESP32 brauchen."""
 import os, wave
 import numpy as np

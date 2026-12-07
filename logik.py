@@ -1,4 +1,4 @@
-"""Wecklogik (Menue, Alarm, Snooze) - uebernommen aus programm/wecker.py der Pi-Version, ohne Hardware.
+"""Wecklogik (Menue, Alarm, Snooze) - uebernommen aus der frueheren Pi-Version, ohne Hardware.
 Ton, Licht und Speichern kommen von aussen (code.py), damit sich alles am PC testen laesst.
 
 Bedienung
