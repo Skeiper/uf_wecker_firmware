@@ -111,14 +111,20 @@ class Max7219:
         import digitalio
         self.spi, self.cs = spi, digitalio.DigitalInOut(cs)
         self.cs.switch_to_output(True)
-        for reg, val in ((0x0F, 0), (0x09, 0), (0x0B, 7), (0x0C, 1), (0x0A, 0)):   # Test aus, kein BCD, 8 Zeilen, an
+        self.stufe = 0
+        self.auffrischen()
+
+    def auffrischen(self):
+        """Einstellungen neu senden. Mit 3,3-V-Signalen an 5 V verschluckt sich der MAX7219 ab und zu
+        (Testmodus, falsche Zeilenzahl, volle Helligkeit) -> regelmaessig aufrufen."""
+        for reg, val in ((0x0F, 0), (0x09, 0), (0x0B, 7), (0x0C, 1), (0x0A, self.stufe)):   # Test aus, kein BCD, 8 Zeilen, an
             self._alle(reg, val)
 
     def _senden(self, daten):
         while not self.spi.try_lock():
             pass
         try:
-            self.spi.configure(baudrate=1_000_000)
+            self.spi.configure(baudrate=100_000)       # langsam: sauberere Flanken bei knappem Pegel
             self.cs.value = False
             self.spi.write(daten)
             self.cs.value = True
@@ -129,7 +135,8 @@ class Max7219:
         self._senden(bytes([reg, val] * self.N))
 
     def hell(self, stufe):
-        self._alle(0x0A, max(0, min(15, stufe)))
+        self.stufe = max(0, min(15, stufe))
+        self._alle(0x0A, self.stufe)
 
     def zeigen(self, sp):
         """32 Spalten anzeigen."""

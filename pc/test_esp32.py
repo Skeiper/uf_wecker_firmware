@@ -432,6 +432,8 @@ def test_matrix_treiber():
     m.zeigen([1] + [0] * 30 + [128])                  # oben links und unten rechts
     assert spi.daten[0] == bytes([1, 0x80, 1, 0, 1, 0, 1, 0]), spi.daten[0]
     assert spi.daten[7] == bytes([8, 0, 8, 0, 8, 0, 8, 0x01]), spi.daten[7]
+    m.hell(6); spi.daten.clear(); m.auffrischen()       # Auffrischen behaelt die Helligkeit
+    assert spi.daten[0] == bytes([0x0F, 0] * 4) and spi.daten[-1] == bytes([0x0A, 6] * 4)
 
 
 def test_code_durchlauf_wolke():
