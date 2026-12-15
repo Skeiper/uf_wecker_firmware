@@ -189,7 +189,7 @@ class MatrixAnzeige:
     """LED-Matrix der Wolke: zu breite Bilder laufen durch, nachts gedimmt."""
     SCHRITT_S = 0.08
     # shortcut: feste Nachtzeit 22-7 Uhr; wenn gewuenscht, ins Menue nehmen
-    NACHT, TAG, ALARM = 0, 6, 15                 # Helligkeitsstufen 0-15
+    NACHT, TAG, ALARM = 1, 10, 15                # Helligkeitsstufen 0-15
     AUFFRISCHEN_S = 2                            # Einstellungen und Bild neu senden (gegen Flackern ohne Pegelwandler)
 
     def __init__(self):
