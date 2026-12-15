@@ -190,10 +190,12 @@ class MatrixAnzeige:
     SCHRITT_S = 0.08
     # shortcut: feste Nachtzeit 22-7 Uhr; wenn gewuenscht, ins Menue nehmen
     NACHT, TAG, ALARM = 0, 6, 15                 # Helligkeitsstufen 0-15
+    AUFFRISCHEN_S = 2                            # Einstellungen und Bild neu senden (gegen Flackern ohne Pegelwandler)
 
     def __init__(self):
         self.m = matrix.Max7219(busio.SPI(PIN_EPD_CLK, MOSI=PIN_EPD_DIN), PIN_EPD_CS)
         self.bild, self.pos, self.naechst, self.stufe = [0] * matrix.W, 0, 0, None
+        self.frisch = 0
 
     def show(self, bild, full=False):
         self.bild = bild + [0] * 8 if len(bild) > matrix.W else (bild + [0] * matrix.W)[:matrix.W]   # Luecke im Lauftext
@@ -213,6 +215,10 @@ class MatrixAnzeige:
             self.stufe = stufe
         if len(self.bild) > matrix.W and t >= self.naechst:
             self.pos, self.naechst = (self.pos + 1) % len(self.bild), t + self.SCHRITT_S
+            self._zeigen()
+        if t >= self.frisch:
+            self.frisch = t + self.AUFFRISCHEN_S
+            self.m.auffrischen()
             self._zeigen()
 
 
